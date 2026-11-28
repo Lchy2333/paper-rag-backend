@@ -9,7 +9,6 @@ __pycache__/
 .git/
 .idea/
 .vscode/
-config/config.yaml
 .env
 config.test.yaml
 AGENTS.md
