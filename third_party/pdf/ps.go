@@ -4,10 +4,7 @@
 
 package pdf
 
-import (
-	"fmt"
-	"io"
-)
+import "io"
 
 // A Stack represents a stack of values.
 type Stack struct {
@@ -49,108 +46,123 @@ func newDict() Value {
 // in PDF files, such as cmap files that describe the mapping from font code
 // points to Unicode code points.
 //
-// A stream can also be represented by an array of streams that has to be handled as a single stream
-// In the case of a simple stream read only once, otherwise get the length of the stream to handle it properly
+// An array of content streams is interpreted as one continuous stream.
 //
 // There is no support for executable blocks, among other limitations.
 func Interpret(strm Value, do func(stk *Stack, op string)) {
+	var rd io.ReadCloser
+	if strm.Kind() == Array {
+		rd = &contentStreamReader{streams: strm}
+	} else {
+		rd = strm.Reader()
+	}
+	defer rd.Close()
+
 	var stk Stack
 	var dicts []dict
-	s := strm
-	strmlen := 1
-	if strm.Kind() == Array {
-		strmlen = strm.Len()
-	}
+	b := newBuffer(rd, 0)
+	b.allowEOF = true
+	b.allowObjptr = false
+	b.allowStream = false
 
-	for i := 0; i < strmlen; i++ {
-		if strm.Kind() == Array {
-			s = strm.Index(i)
+Reading:
+	for {
+		tok := b.readToken()
+		if tok == io.EOF {
+			break
 		}
-
-		rd := s.Reader()
-
-		b := newBuffer(rd, 0)
-		b.allowEOF = true
-		b.allowObjptr = false
-		b.allowStream = false
-
-	Reading:
-		for {
-			tok := b.readToken()
-			if tok == io.EOF {
+		if kw, ok := tok.(keyword); ok {
+			switch kw {
+			case "null", "[", "]", "<<", ">>":
 				break
-			}
-			if kw, ok := tok.(keyword); ok {
-				switch kw {
-				case "null", "[", "]", "<<", ">>":
-					break
-				default:
-					for i := len(dicts) - 1; i >= 0; i-- {
-						if v, ok := dicts[i][name(kw)]; ok {
-							stk.Push(Value{nil, objptr{}, v})
-							continue Reading
-						}
+			default:
+				for i := len(dicts) - 1; i >= 0; i-- {
+					if v, ok := dicts[i][name(kw)]; ok {
+						stk.Push(Value{nil, objptr{}, v})
+						continue Reading
 					}
-					do(&stk, string(kw))
-					continue
-				case "dict":
-					stk.Pop()
-					stk.Push(Value{nil, objptr{}, make(dict)})
-					continue
-				case "currentdict":
-					if len(dicts) == 0 {
-						panic("no current dictionary")
-					}
-					stk.Push(Value{nil, objptr{}, dicts[len(dicts)-1]})
-					continue
-				case "begin":
-					d := stk.Pop()
-					if d.Kind() != Dict {
-						panic("cannot begin non-dict")
-					}
-					dicts = append(dicts, d.data.(dict))
-					continue
-				case "end":
-					if len(dicts) <= 0 {
-						panic("mismatched begin/end")
-					}
-					dicts = dicts[:len(dicts)-1]
-					continue
-				case "def":
-					if len(dicts) <= 0 {
-						panic("def without open dict")
-					}
-					val := stk.Pop()
-					key, ok := stk.Pop().data.(name)
-					if !ok {
-						// panic(fmt.Sprintf("def of non-name: %+v", stk.Pop().data))
-						// Skip the value if it has key without value
-						continue
-					}
-					dicts[len(dicts)-1][key] = val.data
-					continue
-				case "pop":
-					stk.Pop()
+				}
+				do(&stk, string(kw))
+				continue
+			case "dict":
+				stk.Pop()
+				stk.Push(Value{nil, objptr{}, make(dict)})
+				continue
+			case "currentdict":
+				if len(dicts) == 0 {
+					panic("no current dictionary")
+				}
+				stk.Push(Value{nil, objptr{}, dicts[len(dicts)-1]})
+				continue
+			case "begin":
+				d := stk.Pop()
+				if d.Kind() != Dict {
+					panic("cannot begin non-dict")
+				}
+				dicts = append(dicts, d.data.(dict))
+				continue
+			case "end":
+				if len(dicts) <= 0 {
+					panic("mismatched begin/end")
+				}
+				dicts = dicts[:len(dicts)-1]
+				continue
+			case "def":
+				if len(dicts) <= 0 {
+					panic("def without open dict")
+				}
+				val := stk.Pop()
+				key, ok := stk.Pop().data.(name)
+				if !ok {
+					// panic(fmt.Sprintf("def of non-name: %+v", stk.Pop().data))
+					// Skip the value if it has key without value
 					continue
 				}
+				dicts[len(dicts)-1][key] = val.data
+				continue
+			case "pop":
+				stk.Pop()
+				continue
 			}
-			b.unreadToken(tok)
-			obj := b.readObject()
-			stk.Push(Value{nil, objptr{}, obj})
+		}
+		b.unreadToken(tok)
+		obj := b.readObject()
+		stk.Push(Value{nil, objptr{}, obj})
+	}
+}
+
+// Open one stream at a time to avoid retaining a decoder for every page stream.
+type contentStreamReader struct {
+	streams Value
+	next    int
+	current io.ReadCloser
+}
+
+func (r *contentStreamReader) Read(buf []byte) (int, error) {
+	for {
+		if r.current == nil {
+			if r.next == r.streams.Len() {
+				return 0, io.EOF
+			}
+			r.current = r.streams.Index(r.next).Reader()
+			r.next++
+		}
+		n, err := r.current.Read(buf)
+		if err != io.EOF {
+			return n, err
+		}
+		_ = r.Close()
+		if n > 0 {
+			return n, nil
 		}
 	}
 }
 
-type seqReader struct {
-	rd     io.Reader
-	offset int64
-}
-
-func (r *seqReader) ReadAt(buf []byte, offset int64) (int, error) {
-	if offset != r.offset {
-		return 0, fmt.Errorf("non-sequential read of stream")
+func (r *contentStreamReader) Close() error {
+	if r.current == nil {
+		return nil
 	}
-	n, err := io.ReadFull(r.rd, buf)
-	r.offset += int64(n)
-	return n, err
+	err := r.current.Close()
+	r.current = nil
+	return err
 }

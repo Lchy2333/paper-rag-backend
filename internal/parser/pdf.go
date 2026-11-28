@@ -58,7 +58,10 @@ func ParsePDF(r io.ReaderAt, size int64) (*ParsedDocument, error) {
 
 	// 预扫描：找出"解码不可信的字体"（NUL 任一出现 / FFFD 占比过半，坏字体整层跳过，见 scanBadFonts）。
 	// 扫描件 OCR 垃圾层（如 HiddenVertOCR）是 NUL 的主要来源。
-	badFonts := scanBadFonts(reader, pageCount)
+	badFonts, err := scanBadFonts(reader, pageCount)
+	if err != nil {
+		return nil, err
+	}
 	if len(badFonts) > 0 {
 		names := make([]string, 0, len(badFonts))
 		for n := range badFonts {
@@ -105,14 +108,21 @@ func ParsePDF(r io.ReaderAt, size int64) (*ParsedDocument, error) {
 //
 // 注意：不能按字体名黑名单（各 OCR 工具的层命名各不相同：Hidden*OCR / ABBYY / Adobe…），
 // 按"内容质量信号（NUL 或 FFFD 占比）"判定更通用，对正常排版 PDF 零影响。
-func scanBadFonts(reader *pdf.Reader, pageCount int) map[string]bool {
-	bad := make(map[string]bool)
+func scanBadFonts(reader *pdf.Reader, pageCount int) (bad map[string]bool, err error) {
+	page := 1
+	defer func() {
+		if r := recover(); r != nil {
+			bad = nil
+			err = fmt.Errorf("预扫描第 %d 页失败: %v", page, r)
+		}
+	}()
+	bad = make(map[string]bool)
 	type fontStat struct {
 		total, fail int
 	}
 	stats := make(map[string]*fontStat)
-	for i := 1; i <= pageCount; i++ {
-		for _, t := range reader.Page(i).Content().Text {
+	for ; page <= pageCount; page++ {
+		for _, t := range reader.Page(page).Content().Text {
 			st := stats[t.Font]
 			if st == nil {
 				st = &fontStat{}
@@ -134,7 +144,7 @@ func scanBadFonts(reader *pdf.Reader, pageCount int) map[string]bool {
 			bad[name] = true
 		}
 	}
-	return bad
+	return bad, nil
 }
 
 // filterBadFonts 从字形列表剔除坏字体（解码不可信字体）的字形。

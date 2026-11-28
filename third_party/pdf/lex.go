@@ -466,6 +466,9 @@ func (b *buffer) readArray() object {
 	var x array
 	for {
 		tok := b.readToken()
+		if tok == io.EOF {
+			b.errorf("unexpected EOF in PDF array")
+		}
 		if tok == nil || tok == keyword("]") {
 			break
 		}
