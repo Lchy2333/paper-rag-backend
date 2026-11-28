@@ -29,8 +29,8 @@ COPY --from=builder /server ./server
 # 必须把词典复制到与编译期一致的绝对路径（/go/pkg/mod/...）
 COPY --from=builder /go/pkg/mod/github.com/yanyiwu/gojieba@v1.4.7/deps/cppjieba/dict \
     /go/pkg/mod/github.com/yanyiwu/gojieba@v1.4.7/deps/cppjieba/dict
-# 配置文件：clone 后手动从 example 复制（含 ${ENV} 占位符，运行时由 env 注入展开）
-COPY config/config.example.yaml ./config/config.yaml
+# 配置文件：打包真实配置 config/config.yaml（含 ${ENV} 占位符，运行时由 env 注入展开）
+COPY config/config.yaml ./config/config.yaml
 COPY db/init.sql ./db/init.sql
 
 EXPOSE 8080
