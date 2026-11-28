@@ -12,12 +12,26 @@ import (
 // buildTestPDF 生成一个含指定文本的合法单页 PDF，用于测试解析。
 func buildTestPDF(pageText string) ([]byte, error) {
 	content := fmt.Sprintf("BT /F1 12 Tf 72 720 Td (%s) Tj ET", escapePDFText(pageText))
+	return buildTestPDFWithStreams(content), nil
+}
+
+func buildTestPDFWithStreams(contents ...string) []byte {
+	refs := make([]string, len(contents))
+	for i := range contents {
+		refs[i] = fmt.Sprintf("%d 0 R", 5+i)
+	}
+	contentsRef := refs[0]
+	if len(refs) > 1 {
+		contentsRef = "[" + strings.Join(refs, " ") + "]"
+	}
 	objs := []string{
 		"<< /Type /Catalog /Pages 2 0 R >>",
 		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
-		fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(content), content),
+		fmt.Sprintf("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents %s /Resources << /Font << /F1 4 0 R >> >> >>", contentsRef),
 		"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+	}
+	for _, content := range contents {
+		objs = append(objs, fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(content), content))
 	}
 
 	var b bytes.Buffer
@@ -34,7 +48,7 @@ func buildTestPDF(pageText string) ([]byte, error) {
 		fmt.Fprintf(&b, "%010d 00000 n \n", off)
 	}
 	fmt.Fprintf(&b, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(objs)+1, xref)
-	return b.Bytes(), nil
+	return b.Bytes()
 }
 
 func escapePDFText(s string) string {
@@ -60,6 +74,25 @@ func TestParsePDF(t *testing.T) {
 	}
 	if !strings.Contains(doc.Pages[0], "RAG systems") {
 		t.Fatalf("页面文本缺少预期内容, got: %q", doc.Pages[0])
+	}
+}
+
+func TestParsePDF_ArraySpansContentStreams(t *testing.T) {
+	data := buildTestPDFWithStreams("BT /F1 12 Tf 72 720 Td [(Split)", " 0 ( across streams)] TJ ET")
+	doc, err := parser.ParsePDF(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatalf("ParsePDF 失败: %v", err)
+	}
+	if doc.PageCount != 1 || doc.Pages[0] != "Split across streams" {
+		t.Fatalf("页面文本与预期不符: %q", doc.Pages)
+	}
+}
+
+func TestParsePDF_UnterminatedContentArray(t *testing.T) {
+	data := buildTestPDFWithStreams("BT /F1 12 Tf 72 720 Td [(Truncated)")
+	_, err := parser.ParsePDF(bytes.NewReader(data), int64(len(data)))
+	if err == nil || !strings.Contains(err.Error(), "unexpected EOF in PDF array") {
+		t.Fatalf("期望未关闭的数组返回 EOF 错误，实际: %v", err)
 	}
 }
 
