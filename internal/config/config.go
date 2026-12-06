@@ -98,7 +98,7 @@ type RAGConfig struct {
 	ChunkSize           int     `yaml:"chunk_size"`
 	ChunkOverlap        int     `yaml:"chunk_overlap"`
 	TopK                int     `yaml:"top_k"`
-	SimilarityThreshold float32 `yaml:"similarity_threshold"`
+	SimilarityThreshold float32 `yaml:"similarity_threshold"` // 仅过滤向量路的余弦相似度
 	NoContextReply      string  `yaml:"no_context_reply"`
 	// IngestWorkers 异步摄入 worker 数（= 流水线并发上限，天然限流），默认 2。
 	// 见 AGENTS.md「异步摄入实现备忘」。

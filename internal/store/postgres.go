@@ -264,15 +264,15 @@ func (s *PostgresStore) AddChunks(ctx context.Context, chunks []model.Chunk) err
 // 两路结果用 RRF（倒数排名融合）合并——解决公式/编号/专名这类字面精确匹配场景
 // （embedding 擅长主题语义、不擅长符号精确匹配，见 避坑指南 #7）。
 //
-// 返回结果去重（document_id+page+idx）、截断 topK、并按 threshold 过滤。
-func (s *PostgresStore) Search(ctx context.Context, query []float32, topK int, threshold float32, opts SearchOptions) ([]SearchResult, error) {
+// 向量路按 vectorThreshold 过滤余弦相似度，RRF 融合结果按排名取 topK。
+func (s *PostgresStore) Search(ctx context.Context, query []float32, topK int, vectorThreshold float32, opts SearchOptions) ([]SearchResult, error) {
 	if topK <= 0 {
 		topK = 5
 	}
 
 	// 向量路
 	searchStart := time.Now()
-	vectorResults, err := s.searchVector(ctx, query, topK, threshold, opts)
+	vectorResults, err := s.searchVector(ctx, query, topK, vectorThreshold, opts)
 	span.Log(ctx, "rag.vector_search", searchStart, err, "hits", len(vectorResults))
 	if err != nil {
 		return nil, err
@@ -302,8 +302,8 @@ func (s *PostgresStore) Search(ctx context.Context, query []float32, topK int, t
 		lexResults = nil
 	}
 
-	merged := rrfMerge(vectorResults, tsvResults, topK, threshold)
-	merged = rrfMerge(merged, lexResults, topK, threshold)
+	merged := rrfMerge(vectorResults, tsvResults, topK)
+	merged = rrfMerge(merged, lexResults, topK)
 	logger.Debug("search.merged_done", "hits", len(merged), "top_k", topK)
 	return merged, nil
 }
@@ -533,12 +533,12 @@ func (s *PostgresStore) searchTsvector(ctx context.Context, queryText string, to
 	}
 	return out, rows.Err()
 }
-//
+
 //	score(chunk) = Σ_{列表} 1 / (k + rank)，k 为常数（默认 60）。
 //
 // 两条路都命中的 chunk 排名靠前；单路命中的按排名贡献。合并后按 score 降序、
-// 去重、截断 topK，并按 threshold 过滤（RRF 分数为加和，threshold 通常传 0）。
-func rrfMerge(vector, lexical []SearchResult, topK int, threshold float32) []SearchResult {
+// 去重、截断 topK。
+func rrfMerge(vector, lexical []SearchResult, topK int) []SearchResult {
 	const k = 60.0
 	scores := make(map[string]float64)
 	chunks := make(map[string]model.Chunk)
@@ -567,9 +567,6 @@ func rrfMerge(vector, lexical []SearchResult, topK int, threshold float32) []Sea
 
 	out := make([]SearchResult, 0, topK)
 	for _, item := range all {
-		if float32(item.score) < threshold {
-			continue
-		}
 		out = append(out, SearchResult{Chunk: chunks[item.key], Score: float32(item.score)})
 		if len(out) >= topK {
 			break
