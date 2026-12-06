@@ -64,7 +64,7 @@ type Store interface {
 	DeleteChunks(ctx context.Context, documentID string) error
 	// Search 返回与 query 最相似的 topK 个片段（按余弦相似度降序）。
 	// opts 可限定文档范围（DocIDs）与归属用户（UserID），为空则不过滤。
-	Search(ctx context.Context, query []float32, topK int, threshold float32, opts SearchOptions) ([]SearchResult, error)
+	Search(ctx context.Context, query []float32, topK int, vectorThreshold float32, opts SearchOptions) ([]SearchResult, error)
 
 	// ---- 异步摄入队列（详见 AGENTS.md「异步摄入实现备忘」） ----
 	// ClaimPendingTask 原子领取一条待处理文档（status: pending → processing）。
