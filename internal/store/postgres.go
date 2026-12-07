@@ -260,9 +260,8 @@ func (s *PostgresStore) AddChunks(ctx context.Context, chunks []model.Chunk) err
 //	阶段二（精筛+补漏）：应用层按 opts（DocIDs/UserID）过滤粗筛结果；若过滤后不足
 //	                topK，用合规 DocIDs 走 document_id B-tree 索引精确取回补齐。
 //
-// 若 opts.UseHybrid=true，额外走字面检索（trigram 子串匹配，对 QueryText 拆词），
-// 两路结果用 RRF（倒数排名融合）合并——解决公式/编号/专名这类字面精确匹配场景
-// （embedding 擅长主题语义、不擅长符号精确匹配，见 避坑指南 #7）。
+// 若 opts.UseHybrid=true 且 QueryText 非空，则依次执行全文检索和字面检索，
+// 再按三路的原始排名做一次 RRF 融合，兼顾语义、词项和字面匹配。
 //
 // 向量路按 vectorThreshold 过滤余弦相似度，RRF 融合结果按排名取 topK。
 func (s *PostgresStore) Search(ctx context.Context, query []float32, topK int, vectorThreshold float32, opts SearchOptions) ([]SearchResult, error) {
@@ -302,8 +301,7 @@ func (s *PostgresStore) Search(ctx context.Context, query []float32, topK int, v
 		lexResults = nil
 	}
 
-	merged := rrfMerge(vectorResults, tsvResults, topK)
-	merged = rrfMerge(merged, lexResults, topK)
+	merged := rrfMerge(topK, vectorResults, tsvResults, lexResults)
 	logger.Debug("search.merged_done", "hits", len(merged), "top_k", topK)
 	return merged, nil
 }
@@ -536,14 +534,13 @@ func (s *PostgresStore) searchTsvector(ctx context.Context, queryText string, to
 
 //	score(chunk) = Σ_{列表} 1 / (k + rank)，k 为常数（默认 60）。
 //
-// 两条路都命中的 chunk 排名靠前；单路命中的按排名贡献。合并后按 score 降序、
-// 去重、截断 topK。
-func rrfMerge(vector, lexical []SearchResult, topK int) []SearchResult {
+// 按 chunk 去重，累加各路的原始排名分数后降序排列，最后截断到 topK。
+func rrfMerge(topK int, lists ...[]SearchResult) []SearchResult {
 	const k = 60.0
 	scores := make(map[string]float64)
 	chunks := make(map[string]model.Chunk)
 
-	rankScore := func(list []SearchResult) {
+	for _, list := range lists {
 		for i, r := range list {
 			key := chunkKey(r.Chunk)
 			scores[key] += 1.0 / (k + float64(i+1))
@@ -552,8 +549,6 @@ func rrfMerge(vector, lexical []SearchResult, topK int) []SearchResult {
 			}
 		}
 	}
-	rankScore(vector)
-	rankScore(lexical)
 
 	type scored struct {
 		key   string
