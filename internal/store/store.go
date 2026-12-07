@@ -23,14 +23,10 @@ type SearchOptions struct {
 	DocIDs []string // 限定文档范围，为空不限
 	UserID string   // 限定归属用户，为空不限
 
-	// UseHybrid 开启混合检索（向量 + 字面）。
-	// 向量路走两阶段检索（粗筛+精筛），字面路对查询关键词做 trigram 子串匹配，
-	// 两路结果用 RRF 合并。解决公式/编号/专名这类"字面精确匹配"场景
-	// （embedding 擅长主题语义、不擅长符号精确匹配，见 避坑指南 #7）。
+	// UseHybrid 开启混合检索，将向量、全文和字面检索的结果一次性做 RRF 融合。
 	UseHybrid bool
 
-	// QueryText 是字面检索用的原始查询文本（通常与向量化的 query 同源）。
-	// 仅 UseHybrid=true 时有效；为空则跳过字面路（纯向量）。
+	// QueryText 是全文和字面检索使用的原始查询。混合检索关闭或查询为空时走纯向量。
 	QueryText string
 }
 
