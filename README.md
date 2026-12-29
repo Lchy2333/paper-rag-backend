@@ -1,10 +1,21 @@
 # Paper RAG Backend
 
-基于 Go + Gin 的论文 RAG（检索增强生成）后端服务。上传 PDF → 解析 → 分块 → 向量化 → 入库；针对用户问题做向量检索，并用命中的片段生成带引用的回答。
+简体中文 · [English](README.en.md)
+
+基于 Go + Gin 的论文 RAG（检索增强生成）后端服务。上传 PDF → 解析 → 分块 → 向量化 → 入库；通过向量、全文和字面三路混合检索返回证据，供 Agent 生成带引用的回答。
+
+## 关联仓库
+
+| 仓库 | 职责 |
+| --- | --- |
+| [paper-rag-agent](https://github.com/Lchy2333/paper-rag-agent) | Agent 网关、对话编排与用户认证 |
+| [paper-rag-fronted](https://github.com/Lchy2333/paper-rag-fronted) | Vue Web 应用 |
+| [paper-rag-deploy](https://github.com/Lchy2333/paper-rag-deploy) | Docker Compose 编排与发布脚本 |
+| [paper-rag-mcp](https://github.com/Lchy2333/paper-rag-mcp) | 通过 MCP 提供论文库工具 |
 
 ## 技术栈
 
-- **Go** 1.21+（开发环境为 1.26）
+- **Go** 1.26.5 或更高版本
 - **Gin** Web 框架
 - **SiliconFlow 云 API**（默认）：Embedding 用 `BAAI/bge-m3`（1024 维），Chat 用 `deepseek-ai/DeepSeek-V3`，公式 OCR 用 `deepseek-ai/DeepSeek-OCR`（视觉模型），全部走 OpenAI 兼容 API
 - **OpenAI 兼容接口**：`base_url` 可切换任意 OpenAI 兼容服务（SiliconFlow / DeepSeek / 火山方舟 / OpenAI / Ollama 本地）
@@ -38,7 +49,8 @@ uploads/               # 上传的 PDF 落盘目录
 
 ### 1. 准备依赖
 
-- **PostgreSQL 18+**，并安装 **pgvector** 扩展（Windows 需用 nmake 编译，见 pgvector 官方文档）
+- **Go 1.26.5+ 与 C/C++ 工具链**，启用 CGO 以构建 gojieba。
+- **PostgreSQL 18**，并安装 **pgvector** 扩展（Windows 需用 nmake 编译，见 pgvector 官方文档）
 - **SiliconFlow API Key**（embedding / chat / OCR / rerank 全走硅基流动）：
 
 ```bash
@@ -86,10 +98,13 @@ database:
   password: "${POSTGRES_PASSWORD}"        # 本地数据库密码
 ```
 
-数据库密码用环境变量注入（避免明文入库）：
+用环境变量提供数据库密码、模型密钥和服务间密钥。以下为 PowerShell 示例，Bash 中可用 `export` 设置同名变量。Windows PowerShell 下可用 `Copy-Item` 复制配置模板。
 
 ```powershell
-$env:POSTGRES_PASSWORD = "你的数据库密码"
+$env:POSTGRES_PASSWORD = '<本地数据库密码>'
+$env:SILICONFLOW_API_KEY = '<模型服务密钥>'
+$env:RAG_API_KEY = '<与 Agent 一致的服务密钥>'
+$env:CGO_ENABLED = '1'
 ```
 
 > ⚠️ **维度一致性**：`ai.embedding.dimension` 必须与 `chunks.embedding` 列的 `VECTOR(n)` 一致。
@@ -100,7 +115,8 @@ $env:POSTGRES_PASSWORD = "你的数据库密码"
 执行 `db/init.sql` 建表（建库 `paper_rag` 后在其中执行）：
 
 ```bash
-psql -U postgres -d paper_rag -f db/init.sql
+createdb -U postgres paper_rag
+psql -U postgres -d paper_rag -v ON_ERROR_STOP=1 -f db/init.sql
 ```
 
 或直接在 Navicat 中粘贴执行 `db/init.sql` 内容。
@@ -115,10 +131,14 @@ go run ./cmd/server -config config/config.yaml
 
 ### 5. 使用
 
+以下 Bash 示例直连本地后端。先将 `PAPER_RAG_USER_ID` 设为测试用户 ID，并沿用启动服务时的 `RAG_API_KEY`。调用 `/ask` 时使用 `server.admin_users` 中配置的管理员 ID。
+
 **上传 PDF（支持一次多个，`-F` 可重复）—— 异步摄入语义（2026-10 起）**
 
 ```bash
 curl -X POST http://localhost:8080/api/v1/documents \
+  -H "X-User-ID: $PAPER_RAG_USER_ID" \
+  -H "X-API-Key: $RAG_API_KEY" \
   -F "file=@paper-a.pdf" \
   -F "file=@paper-b.pdf"
 ```
@@ -163,7 +183,9 @@ curl -X POST http://localhost:8080/api/v1/documents \
 **轮询处理进度**：
 
 ```bash
-curl http://localhost:8080/api/v1/documents/xxx
+curl http://localhost:8080/api/v1/documents/xxx \
+  -H "X-User-ID: $PAPER_RAG_USER_ID" \
+  -H "X-API-Key: $RAG_API_KEY"
 # {"document": {"id": "xxx", "status": "processing", ...}}   → 还在处理
 # {"document": {"id": "xxx", "status": "ready", "chunk_count": 210, ...}}  → 可检索
 # {"document": {"id": "xxx", "status": "failed", "error": "...", ...}}     → 处理失败
@@ -212,6 +234,8 @@ CREATE UNIQUE INDEX idx_documents_user_hash ON documents(user_id, content_hash) 
 
 ```bash
 curl -X POST http://localhost:8080/api/v1/ask \
+  -H "X-User-ID: $PAPER_RAG_USER_ID" \
+  -H "X-API-Key: $RAG_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"query": "这篇论文提出的方法是什么？"}'
 ```
@@ -239,22 +263,11 @@ curl -X POST http://localhost:8080/api/v1/ask \
 
 ## Docker 部署
 
-本项目已容器化（`Dockerfile`：Go 多阶段构建 + PyMuPDF 公式截图）。**完整编排（postgres + rag + agent + fronted）在 [paper-rag-deploy](https://github.com/Lchy2333/paper-rag-deploy) 仓**，用 docker-compose 一键拉起：
+后端镜像包含 Go 二进制和用于公式截图的 PyMuPDF。完整栈的仓库布局、环境文件和启动步骤见 [paper-rag-deploy](https://github.com/Lchy2333/paper-rag-deploy)。
 
-```bash
-# 1. clone 四个仓（保持并列目录）
-git clone .../paper-rag-agent.git
-git clone .../paper-rag-backend.git
-git clone .../paper-rag-fronted.git
-git clone .../paper-rag-deploy.git
-# 2. 配密钥 env 文件（见 deploy 仓 README）
-# 3. 拉起
-cd paper-rag-deploy && docker compose up -d --build
-```
-
-> Dockerfile 关键点：构建依赖全走国内源（GOPROXY / pip / npm / apt）；
+> Dockerfile 关键点：Go、pip 和 apt 使用镜像源；
 > `third_party/`（go.mod replace 本地 fork）须在 go mod download 前 COPY；
-> gojieba 需 cgo（去 CGO_ENABLED=0 + 运行时装 libstdc++6）且运行时复制词典到编译路径。
+> gojieba 需 cgo（运行时依赖 libstdc++6）且运行时复制词典到编译路径。
 > 踩坑详见 [deploy 仓《部署避坑指南》](https://github.com/Lchy2333/paper-rag-deploy/blob/main/避坑指南.md)。
 
 ## API 一览
@@ -286,6 +299,8 @@ cd paper-rag-deploy && docker compose up -d --build
 
 ```bash
 curl -X POST http://localhost:8080/api/v1/documents \
+  -H "X-User-ID: $PAPER_RAG_USER_ID" \
+  -H "X-API-Key: $RAG_API_KEY" \
   -F "file=@论文.pdf" \
   -F "chunk_size=400" \
   -F "chunk_overlap=50"
@@ -294,7 +309,9 @@ curl -X POST http://localhost:8080/api/v1/documents \
 **重分块**（先上传拿到文档 id，再换分块参数重跑）：请求体为可选的 JSON，空 body 用文档当前参数。
 
 ```bash
-curl -X POST http://localhost:8080/api/v1/documents/<doc-id>/rechunk \
+curl -X POST http://localhost:8080/api/v1/documents/DOCUMENT_ID/rechunk \
+  -H "X-User-ID: $PAPER_RAG_USER_ID" \
+  -H "X-API-Key: $RAG_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"chunk_size": 400, "chunk_overlap": 50}'
 ```
@@ -321,6 +338,8 @@ curl -X POST http://localhost:8080/api/v1/documents/<doc-id>/rechunk \
 
 ```bash
 curl -X POST http://localhost:8080/api/v1/ask \
+  -H "X-User-ID: $PAPER_RAG_USER_ID" \
+  -H "X-API-Key: $RAG_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"query": "对比这两篇论文的核心观点", "document_ids": ["<doc-a-id>", "<doc-b-id>"]}'
 ```
@@ -486,7 +505,9 @@ go test ./tests/integration -run TestPostgresStore -v
 - 多格式解析（DOCX/PPT/HTML）+ 扫描件 OCR
 - **公式识别增强**：① 覆盖手写/扫描图片公式（当前检测依赖字体指纹，纯图片公式无法定位区域，需要视觉检测模型）；② 支持正文内联公式；③ 换更专业的公式 OCR 模型（Pix2Text / UniMERNet，当前用 deepseek-ai/DeepSeek-OCR 截图 OCR，复杂公式偶发结构错）
 - **表格解析增强**：支持纯线段表格（reportlab 等用 `m/l/S` 画的表）、无框线对齐表格、合并单元格
-- **断页表格识别（待修）**：当前跨页表格被拆成两个 chunk，下页部分可能丢表头、行列错位，需支持跨页合并识别
+- **表题与表格绑定（待做）**：结合表号、相对位置和版面顺序关联表题，为逻辑表分配 `table_id`，在检索块里保留表题、列名、单位和页码。归属不明确的表题保留原位置，避免绑定到相邻表格。
+- **跨页续表识别（待做）**：结合相邻页的表号或续表标记、列布局和重复表头识别续表，归为同一逻辑表并保留各行的来源页码。能放进分块与 Embedding 预算的表可整体入库为一个 chunk，超预算时按行组切片，各块共享 `table_id` 并带表头。回归用例覆盖表头在第一页、证据在后续页的情况，检查数值、列名和引用页码。
+- **超长行切分（待做）**：整行超出预算时按列组切分，子块重复行标识、相关列名和单位，用 `table_id` 与 `row_id` 关联。单个单元格过长时再按段落切分并保留列名。入库前检查实际 Embedding 输入的 token 预算，验证拆分后仍能定位并拼回同一行的证据。
 - **表格语义化表示**：把表格转"键值句"（`状态码500：错误详情为…`）进向量，缓解数字/符号检索弱项（当前 MD 表格对数字类提问命中一般）
 - Rerank 重排序（当前 MRR@10≈0.81，排序有提升空间）
 - **文件存储抽象（`FileStore` 接口）+ 接 MinIO/OSS/S3**：上传的原始 PDF 改为对象存储（单机用本地 `uploads/` 即可，多实例/上线时必做——与 Docker 部署、异步摄入队列配套，原文件是"归档件"，检索热路径仍走 DB）
