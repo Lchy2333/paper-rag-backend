@@ -21,6 +21,33 @@ func TestSplitPages_SingleShortPage(t *testing.T) {
 	}
 }
 
+func TestSupplementPages_PreservesPrimaryAndSkipsEquivalentText(t *testing.T) {
+	const table = "First column | Second column\nAlpha value | Beta value"
+	const missing = "The supplemental PDF text contains a complete passage that was absent from the primary extraction."
+	primary := []chunker.Chunk{{Page: 1, Content: table}, {Page: 2, Content: "Original body"}}
+	pages := []string{"First column Second column\nAlpha value Beta value", missing, "Invalid \uFFFD glyphs"}
+	got := chunker.SupplementPages(primary, pages, chunker.ChunkConfig{Size: 800, Overlap: 150})
+	if len(got) != 3 || got[0] != primary[0] || got[1] != primary[1] || got[2].Page != 2 || got[2].Content != missing {
+		t.Fatalf("unexpected chunks: %#v", got)
+	}
+}
+
+func TestSupplementPages_RecoversReadingOrderAndKeepsFormulaMetadata(t *testing.T) {
+	const first = "The first paragraph describes the experimental setup."
+	const second = "The second paragraph records the measurements in sequence."
+	formula := chunker.Chunk{Page: 1, Content: "x + y = z", Formula: true, Left: 4, Right: 12, Top: 9, Bot: 6}
+	primary := []chunker.Chunk{{Page: 1, Content: second + "\n" + first}, formula}
+	pages := []string{first + "\n" + second, first + "\x00"}
+	got := chunker.SupplementPages(primary, pages, chunker.ChunkConfig{Size: 800, Overlap: 150})
+	if len(got) != 4 || got[0] != primary[0] || got[1] != formula {
+		t.Fatalf("unexpected chunks: %#v", got)
+	}
+	if got[2] != (chunker.Chunk{Page: 1, Content: first + "\n" + second}) ||
+		got[3] != (chunker.Chunk{Page: 2, Content: first}) {
+		t.Fatalf("unexpected supplemental chunks: %#v", got[2:])
+	}
+}
+
 func TestSplitPages_MultiChunkOverlap(t *testing.T) {
 	text := strings.Repeat("这是一段用于测试分块的中文内容。", 50)
 	cfg := chunker.ChunkConfig{Size: 60, Overlap: 15}

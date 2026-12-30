@@ -202,6 +202,16 @@ func pageBlocks(p pdf.Page, badFonts map[string]bool) (blocks []Block, err error
 		return []Block{{Kind: BlockText, Content: normalizeText(text)}}, nil
 	}
 
+	// 用落格结果判断表格归属，保留与表格处在同一高度的栏外正文。
+	tableOfIdx := make(map[int]int)
+	for ti, tb := range tables {
+		for _, idx := range tb.idx {
+			if _, exists := tableOfIdx[idx]; !exists {
+				tableOfIdx[idx] = ti
+			}
+		}
+	}
+
 	// 公式区域字形 -> 公式下标（原文下标，与 content.Text 一致）
 	formulaOfIdx := make(map[int]int, len(formulas))
 	for fi, f := range formulas {
@@ -226,14 +236,7 @@ func pageBlocks(p pdf.Page, badFonts map[string]bool) (blocks []Block, err error
 	for li, ln := range lines {
 		for k, idx := range ln.idx {
 			t := content.Text[idx]
-			ti := -1
-			for j := range tables {
-				if t.Y >= tables[j].bot-1 && t.Y <= tables[j].top+1 {
-					ti = j
-					break
-				}
-			}
-			if ti >= 0 {
+			if ti, ok := tableOfIdx[idx]; ok {
 				if !tableRendered[ti] {
 					flushText()
 					blocks = append(blocks, Block{Kind: BlockTable, Content: tables[ti].md})

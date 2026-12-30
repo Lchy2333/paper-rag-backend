@@ -46,6 +46,20 @@ def nz(s: str) -> str:
     return s
 
 
+def table_match_text(content: str) -> str | None:
+    """现有 chunks 没有块类型，只有符合分块器输出形状的整块才按表格匹配。"""
+    rows = [row.strip() for row in content.splitlines() if row.strip()]
+    if len(rows) < 2:
+        return None
+    # 表格用 " | " 分列，首尾空单元格的分隔符可能贴着行边界。
+    # 单元格内部的竖线由解析器写成 \|，不会被这个模式拆开。
+    cells = [re.split(r"(?:^|(?<= ))\|(?= |$)", row) for row in rows]
+    columns = len(cells[0])
+    if columns < 2 or any(len(row) != columns for row in cells):
+        return None
+    return nz("\n".join(" ".join(row) for row in cells))
+
+
 def load(name):
     p = DATA_DIR / name
     if not p.exists():
@@ -291,8 +305,12 @@ def check_chunks(facts, docs_by_id, rep, dsn):
                 (doc_pk,),
             )
             by_page = {}
+            tables_by_page = {}
             for page, idx, content in cur.fetchall():
                 by_page.setdefault(page, []).append(nz(content or ""))
+                table_text = table_match_text(content or "")
+                if table_text is not None:
+                    tables_by_page.setdefault(page, []).append(table_text)
 
             merged = {}
             for page, chunks in by_page.items():
@@ -306,7 +324,7 @@ def check_chunks(facts, docs_by_id, rep, dsn):
                     continue
                 q = nz(f["quote"])
                 page = f["page"]
-                if q in merged.get(page, ""):
+                if q in merged.get(page, "") or any(q in table for table in tables_by_page.get(page, ())):
                     stats["OK"] += 1
                 else:
                     nxt = merged.get(page + 1, "")
