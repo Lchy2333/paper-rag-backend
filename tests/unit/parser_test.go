@@ -16,6 +16,10 @@ func buildTestPDF(pageText string) ([]byte, error) {
 }
 
 func buildTestPDFWithStreams(contents ...string) []byte {
+	return buildTestPDFWithFont("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>", contents, nil)
+}
+
+func buildTestPDFWithFont(font string, contents, extraObjects []string) []byte {
 	refs := make([]string, len(contents))
 	for i := range contents {
 		refs[i] = fmt.Sprintf("%d 0 R", 5+i)
@@ -28,11 +32,12 @@ func buildTestPDFWithStreams(contents ...string) []byte {
 		"<< /Type /Catalog /Pages 2 0 R >>",
 		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
 		fmt.Sprintf("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents %s /Resources << /Font << /F1 4 0 R >> >> >>", contentsRef),
-		"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+		font,
 	}
 	for _, content := range contents {
 		objs = append(objs, fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(content), content))
 	}
+	objs = append(objs, extraObjects...)
 
 	var b bytes.Buffer
 	b.WriteString("%PDF-1.4\n")
@@ -51,11 +56,67 @@ func buildTestPDFWithStreams(contents ...string) []byte {
 	return b.Bytes()
 }
 
+func TestParsePDF_SimpleFontToUnicodeWithMismatchedCodeSpace(t *testing.T) {
+	const font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding << /BaseEncoding /WinAnsiEncoding >> /ToUnicode 6 0 R >>"
+	const codeSpace = `1 begincodespacerange
+<0000> <FFFF>
+endcodespacerange
+`
+	for _, tc := range []struct{ name, mappings, want string }{
+		{"bfchar", "2 beginbfchar\n<41> <004F>\n<42> <004B>\nendbfchar", "OK"},
+		{"bfrange", "1 beginbfrange\n<41> <42> <004B>\nendbfrange", "KL"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmap := codeSpace + tc.mappings
+			cmapStream := fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(cmap), cmap)
+			data := buildTestPDFWithFont(font, []string{"BT /F1 12 Tf 72 720 Td (AB) Tj ET"}, []string{cmapStream})
+			doc, err := parser.ParsePDF(bytes.NewReader(data), int64(len(data)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := doc.Pages[0]; got != tc.want {
+				t.Fatalf("page text = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func escapePDFText(s string) string {
 	s = strings.ReplaceAll(s, "\\", "\\\\")
 	s = strings.ReplaceAll(s, "(", "\\(")
 	s = strings.ReplaceAll(s, ")", "\\)")
 	return s
+}
+
+func TestParsePDF_TablePreservesCellSpacesAndAdjacentText(t *testing.T) {
+	data := buildTestPDFWithStreams(`
+0 0 612 792 re S
+50 650 60 35 re S 110 650 60 35 re S
+50 615 60 35 re S 110 615 60 35 re S
+BT /F1 10 Tf 55 675 Td (Test load) Tj ET
+BT /F1 10 Tf 130 675 Td (L) Tj -20.2 -12 Td (\(mm\)) Tj ET
+BT /F1 10 Tf 55 630 Td (1800) Tj ET
+BT /F1 10 Tf 109.8 630 Td (282) Tj ET
+BT /F1 10 Tf 210 675 Td (Adjacent text) Tj ET`)
+	doc, err := parser.ParsePDF(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tables, prose []string
+	for _, block := range doc.Blocks[0] {
+		switch block.Kind {
+		case parser.BlockTable:
+			tables = append(tables, block.Content)
+		case parser.BlockText:
+			prose = append(prose, block.Content)
+		}
+	}
+	if len(tables) != 1 || tables[0] != "Test load | L (mm)\n1800 | 282" {
+		t.Errorf("table blocks = %q", tables)
+	}
+	if len(prose) != 1 || prose[0] != "Adjacent text" {
+		t.Errorf("text blocks = %q", prose)
+	}
 }
 
 func TestParsePDF(t *testing.T) {

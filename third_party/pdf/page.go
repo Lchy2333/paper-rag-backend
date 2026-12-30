@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strings"
 
@@ -364,6 +365,13 @@ func (f *Font) charmapEncoding() TextEncoding {
 		m := readCmap(toUnicode)
 		if m == nil {
 			return &nopEncoder{}
+		}
+		// Some simple-font CMaps declare only a multibyte codespace even
+		// though their mappings use the font's actual single-byte codes.
+		if len(m.space[0]) == 0 && f.V.Key("Subtype").Name() != "Type0" &&
+			(slices.ContainsFunc(m.bfchar, func(c bfchar) bool { return len(c.orig) == 1 }) ||
+				slices.ContainsFunc(m.bfrange, func(r bfrange) bool { return len(r.lo) == 1 && len(r.hi) == 1 })) {
+			m.space[0] = []byteRange{{low: "\x00", high: "\xff"}}
 		}
 		return m
 	}

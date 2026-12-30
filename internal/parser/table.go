@@ -15,11 +15,11 @@ type Line struct {
 	Hi  float64
 }
 
-// table 是识别出的一个框线表格，bot/top 为其 y 范围（PDF 坐标，Y 向上）。
+// table 保存框线表格及实际落入单元格的字形下标。
 type table struct {
 	top float64
-	bot float64
 	md  string
+	idx []int
 }
 
 // 表格检测阈值（单位 pt）。
@@ -183,11 +183,11 @@ func detectTables(content pdf.Content) []table {
 			}
 			gtxt = append(gtxt, idxText{i, t})
 		}
-		md := renderTable(gh, g, gtxt)
+		md, idx := renderTable(gh, g, gtxt)
 		if strings.TrimSpace(md) == "" {
 			continue
 		}
-		tables = append(tables, table{top: top, bot: bot, md: md})
+		tables = append(tables, table{top: top, md: md, idx: idx})
 	}
 	sort.Slice(tables, func(i, j int) bool { return tables[i].top > tables[j].top })
 	return tables
@@ -215,8 +215,8 @@ type idxText struct {
 	t   pdf.Text
 }
 
-// renderTable 用 H/V 网格线 + 页面文本构建 Markdown 表格。
-func renderTable(hs, vs []Line, texts []idxText) string {
+// renderTable 用 H/V 网格线 + 页面文本构建 Markdown 表格，并返回分配到单元格的字形下标。
+func renderTable(hs, vs []Line, texts []idxText) (string, []int) {
 	var hys, vxs []float64
 	for _, h := range hs {
 		hys = append(hys, h.Fix)
@@ -228,12 +228,14 @@ func renderTable(hs, vs []Line, texts []idxText) string {
 	sort.Float64s(vxs)
 	nr, nc := len(hys)-1, len(vxs)-1
 	if nr < 1 || nc < 1 {
-		return ""
+		return "", nil
 	}
 	tableTop, tableBot := hys[len(hys)-1], hys[0]
 	cells := make([][]idxText, nr*nc)
+	var idx []int
 	for _, it := range texts {
-		if CleanText(it.t.S) == "" {
+		// 保留空格字形，最终只裁掉整个单元格两端的空白。
+		if strings.TrimSpace(it.t.S) != "" && CleanText(it.t.S) == "" {
 			continue
 		}
 		if it.t.Y < tableBot-1 || it.t.Y > tableTop+1 {
@@ -246,16 +248,15 @@ func renderTable(hs, vs []Line, texts []idxText) string {
 				break
 			}
 		}
-		c := -1
-		for j := 0; j < nc; j++ {
-			if it.t.X >= vxs[j]-0.5 && it.t.X < vxs[j+1]+0.5 {
-				c = j
-				break
-			}
+		// 字形起点可能略越过列线，用字形的水平中心判断归属。
+		// 仅外边界保留容差，避免相邻两列同时认领同一个字形。
+		x := it.t.X + it.t.W/2
+		if r < 0 || x < vxs[0]-0.5 || x >= vxs[nc]+0.5 {
+			continue
 		}
-		if r >= 0 && c >= 0 {
-			cells[r*nc+c] = append(cells[r*nc+c], it)
-		}
+		c := sort.Search(nc-1, func(j int) bool { return x < vxs[j+1] })
+		cells[r*nc+c] = append(cells[r*nc+c], it)
+		idx = append(idx, it.idx)
 	}
 	var sb strings.Builder
 	for r := nr - 1; r >= 0; r-- { // 从上到下
@@ -266,7 +267,15 @@ func renderTable(hs, vs []Line, texts []idxText) string {
 			// 宽度表缺失，导致字符 X 坐标不递增，按 X 排序会乱序。
 			sort.Slice(txts, func(i, j int) bool { return txts[i].idx < txts[j].idx })
 			var cell strings.Builder
-			for _, it := range txts {
+			for i, it := range txts {
+				if i > 0 {
+					prev := txts[i-1].t
+					// 小幅基线偏移可能来自上下标，只有明显换行才补空格。
+					lineGap := max(layoutLineTol, 0.6*max(prev.FontSize, it.t.FontSize))
+					if abs(it.t.Y-prev.Y) > lineGap && strings.TrimSpace(prev.S) != "" && strings.TrimSpace(it.t.S) != "" {
+						cell.WriteByte(' ')
+					}
+				}
 				cell.WriteString(it.t.S)
 			}
 			cellStr := CleanText(cell.String())
@@ -291,7 +300,7 @@ func renderTable(hs, vs []Line, texts []idxText) string {
 		}
 		sb.WriteString("\n")
 	}
-	return strings.TrimRight(sb.String(), "\n")
+	return strings.TrimRight(sb.String(), "\n"), idx
 }
 
 // CleanText 过滤解码失败字符与空白。

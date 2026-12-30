@@ -342,6 +342,16 @@ func (s *IngestService) buildChunkModels(ctx context.Context, file io.ReaderAt, 
 	// 3. 分块：文本块按字符切，表格块按"表头 + N 行"自包含切，公式块整块独立
 	chunkStart := time.Now()
 	chunks := chunker.SplitBlocks(parsed.Blocks, cfg)
+	if s.renderCfg.PythonCmd != "" {
+		pages, err := s.renderCfg.ExtractPageText(ctx, diskPath)
+		if err != nil {
+			l.Warn("parse.secondary_text_failed", "err", err)
+		} else if len(pages) == parsed.PageCount {
+			primaryCount := len(chunks)
+			chunks = chunker.SupplementPages(chunks, pages, cfg)
+			l.Debug("chunk.secondary_text_done", "added", len(chunks)-primaryCount)
+		}
+	}
 	chunkErr := error(nil)
 	if len(chunks) == 0 {
 		chunkErr = errors.New("PDF 未能提取到文本内容")
